@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ショートウンチ or ロングスネーク</title>
+    <style>
+        /* ページ全体のスタイル */
+        body {
+            background: linear-gradient(-45deg, #ee7752, #e73c7e, #23a6d5, #23d5ab);
+            background-size: 400% 400%;
+            animation: gradient 15s ease infinite;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            margin: 0;
+            font-family: 'Courier New', Courier, monospace;
+            color: white;
+            text-shadow: 2px 2px 4px #000;
+        }
+
+        @keyframes gradient {
+            0% { background-position: 0% 50%; }
+            50% { background-position: 100% 50%; }
+            100% { background-position: 0% 50%; }
+        }
+
+        /* ゲーム全体を囲むコンテナ */
+        #game-container {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+            text-align: center;
+        }
+        
+        /* ゲームキャンバスのスタイル */
+        canvas {
+            border: 4px solid #fff;
+            border-radius: 8px;
+            box-shadow: 0 0 20px rgba(0, 0, 0, 0.5);
+            cursor: pointer;
+        }
+
+        /* UI要素のスタイル */
+        h1 { margin: 0; font-size: 3em; letter-spacing: 2px; }
+        #subtitle { font-size: 0.9em; margin-top: -5px; margin-bottom: 5px; }
+        #stats-container { display: flex; justify-content: space-around; align-items: center; width: 100%; font-size: 1.2em; }
+        #rules { font-size: 0.9em; text-align: center; }
+        #lives { color: red; font-size: 1.2em; }
+
+        /* Gemini API関連のボタンスタイル */
+        .gemini-button {
+            background-color: #4a4a8a;
+            border: 2px solid #fff;
+            border-radius: 8px;
+            color: white;
+            padding: 8px 16px;
+            font-family: 'Courier New', Courier, monospace;
+            font-size: 1em;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            margin: 0 5px;
+        }
+        .gemini-button:hover {
+            background-color: #6a6ad2;
+            transform: scale(1.05);
+        }
+        .gemini-button:disabled {
+            background-color: #333;
+            cursor: not-allowed;
+            opacity: 0.7;
+        }
+        #gemini-controls {
+            display: none; /* 初期状態では非表示 */
+            margin-top: 5px;
+        }
+        /* AIが生成した物語の表示エリア */
+        #story-display {
+            width: 400px;
+            min-height: 50px;
+            margin-top: 10px;
+            padding: 10px;
+            background-color: rgba(0,0,0,0.3);
+            border-radius: 8px;
+            font-size: 0.9em;
+            text-align: left;
+            white-space: pre-wrap; /* 改行を反映 */
+        }
+    </style>
+</head>
+<body>
+    <div id="game-container">
+        <h1>ショートウンチ or ロングスネーク</h1>
+        <p id="subtitle">～君は、リンゴに付着したウンチか、それともリンゴを食らいつくすヘビか～</p>
+
+        <div id="stats-container">
+            <div id="score-container">SCORE: <span id="score">0</span></div>
+            <div id="total-score-container">TOTAL: <span id="total-score">0</span></div>
+            <div id="lives-container">LIVES: <span id="lives"></span></div>
+        </div>
+        
+        <canvas id="gameCanvas" width="400" height="400"></canvas>
+
+        <div id="rules">
+            Use Arrow Keys to Move. Avoid the magma and your own tail!
+        </div>
+        
+        <div id="gemini-controls">
+            <button id="aiStoryButton" class="gemini-button">✨ このヘビの物語を生成</button>
+        </div>
+        <div id="story-display"></div>
+    </div>
+
+    <script>
+        // --- 定数と変数の設定 ---
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreElement = document.getElementById('score');
+        const totalScoreElement = document.getElementById('total-score');
+        const livesElement = document.getElementById('lives');
+        const geminiControls = document.getElementById('gemini-controls');
+        const aiStoryButton = document.getElementById('aiStoryButton');
+        const storyDisplay = document.getElementById('story-display');
+
+        const gridSize = 20;
+        const tileCount = 20;
+        const MAX_LIVES = 5;
+        const FPS = 15;
+
+        const restartButton = { x: 125, y: 350, width: 150, height: 40 };
+
+        const appleImg = new Image();
+        appleImg.src = 'https://img.icons8.com/plasticine/100/000000/apple.png';
+        appleImg.onerror = () => { console.error("Apple image failed to load."); };
+
+        let headX, headY, snakeParts, tailLength, velocityX, velocityY, foodX, foodY, score;
+        let lives, totalScore;
+        let isGameOver, isResultScreen;
+        let roundScores = [];
+        let currentTitle = ""; 
+        
+        let resultAnimationStep = 0;
+        let resultAnimationTimer = 0;
+        let titleEffectTimer = 0; // NEW: 称号エフェクト用のタイマー
+        
+        let safeZone = { x: 2, y: 2, width: 16, height: 16 };
+        let safeZoneMoveCounter = 0;
+        let particles = [];
+
+        // --- 初期化処理 ---
+        function initializeGame() {
+            totalScore = 0;
+            lives = MAX_LIVES;
+            roundScores = [];
+            isResultScreen = false;
+            geminiControls.style.display = 'none';
+            storyDisplay.innerText = '';
+            resetRound();
+        }
+
+        function resetRound() {
+            headX = 10; headY = 10;
+            snakeParts = []; tailLength = 3;
+            velocityX = 0; velocityY = 0;
+            score = 0;
+            isGameOver = false;
+            updateUI();
+            spawnFood();
+        }
+
+        function updateUI() {
+            scoreElement.innerText = score;
+            totalScoreElement.innerText = totalScore;
+            livesElement.innerText = '❤️'.repeat(lives);
+        }
+
+        // --- イベントリスナー ---
+        document.addEventListener('keydown', keyDown);
+        document.addEventListener('keyup', keyUp);
+        aiStoryButton.addEventListener('click', handleAiStoryClick);
+        canvas.addEventListener('click', handleCanvasClick);
+
+        // --- ゲームのメインループ ---
+        window.onload = function() {
+            initializeGame();
+            setInterval(gameLoop, 1000 / FPS);
+        };
+
+        function gameLoop() {
+            if (isResultScreen) {
+                updateResultAnimation();
+                if (titleEffectTimer > 0) { // NEW: エフェクトタイマーを減らす
+                    titleEffectTimer--;
+                }
+                draw();
+                return;
+            }
+            update();
+            draw();
+        }
+
+        // --- ゲームロジック (変更なし) ---
+        function update() {
+            if (isGameOver) return;
+            if (velocityX === 0 && velocityY === 0) return;
+            moveSafeZone();
+            headX += velocityX; headY += velocityY;
+            let collision = false;
+            if (headX < safeZone.x || headX >= safeZone.x + safeZone.width || headY < safeZone.y || headY >= safeZone.y + safeZone.height) {
+                collision = true;
+            }
+            for (let part of snakeParts) {
+                if (part.x === headX && part.y === headY) {
+                    collision = true;
+                    break;
+                }
+            }
+            if (collision) {
+                isGameOver = true;
+                lives--;
+                roundScores.push(score);
+                totalScore += score;
+                updateUI();
+                if (lives <= 0) {
+                    isResultScreen = true;
+                    resultAnimationStep = 0;
+                    resultAnimationTimer = 0;
+                    currentTitle = getSnakeTitle(totalScore);
+                }
+                return;
+            }
+            snakeParts.push({ x: headX, y: headY });
+            while (snakeParts.length > tailLength) {
+                snakeParts.shift();
+            }
+            if (headX === foodX && headY === foodY) {
+                tailLength++; score++;
+                scoreElement.innerText = score;
+                if (score > 0 && score % 5 === 0) {
+                    createSparkleEffect(foodX, foodY);
+                }
+                spawnFood();
+            }
+            updateParticles();
+        }
+
+        // UPDATED: リザルトアニメーションのステップを追加
+        function updateResultAnimation() {
+            resultAnimationTimer++;
+            const roundDelay = FPS * 0.5; // 0.5秒
+            const questionDelay = FPS * 1.5; // 1.5秒
+            const finalDelay = FPS * 1.0; // 1秒
+
+            if (resultAnimationStep < roundScores.length && resultAnimationTimer > roundDelay) {
+                resultAnimationStep++;
+                resultAnimationTimer = 0;
+            } else if (resultAnimationStep === roundScores.length && resultAnimationTimer > finalDelay) {
+                resultAnimationStep++;
+                resultAnimationTimer = 0;
+            } else if (resultAnimationStep === roundScores.length + 1 && resultAnimationTimer > questionDelay) {
+                resultAnimationStep++;
+                resultAnimationTimer = 0;
+            } else if (resultAnimationStep === roundScores.length + 2 && resultAnimationTimer > finalDelay) {
+                resultAnimationStep++;
+                resultAnimationTimer = 0;
+                titleEffectTimer = Math.floor(FPS * 0.5); // 0.5秒間のエフェクト
+                geminiControls.style.display = 'block';
+            }
+        }
+
+        function spawnFood() {
+            foodX = safeZone.x + Math.floor(Math.random() * safeZone.width);
+            foodY = safeZone.y + Math.floor(Math.random() * safeZone.height);
+        }
+
+        // --- 描画に関する関数 ---
+        function draw() {
+            if (isResultScreen) {
+                drawResultScreen();
+                return;
+            }
+            ctx.fillStyle = 'darkred'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = 'white'; ctx.fillRect(safeZone.x * gridSize, safeZone.y * gridSize, safeZone.width * gridSize, safeZone.height * gridSize);
+            ctx.fillStyle = '#8B4513';
+            for (let part of snakeParts) {
+                ctx.fillRect(part.x * gridSize, part.y * gridSize, gridSize - 1, gridSize - 1);
+            }
+            try {
+                ctx.drawImage(appleImg, foodX * gridSize, foodY * gridSize, gridSize, gridSize);
+            } catch (e) {
+                ctx.fillStyle = 'red';
+                ctx.fillRect(foodX * gridSize, foodY * gridSize, gridSize - 1, gridSize - 1);
+            }
+            drawParticles();
+            if (isGameOver) {
+                ctx.fillStyle = "white"; ctx.textAlign = "center";
+                ctx.font = "40px 'Courier New'"; ctx.fillText("ROUND OVER", canvas.width / 2, canvas.height / 2 - 20);
+                ctx.font = "20px 'Courier New'"; ctx.fillText("Release key to continue", canvas.width / 2, canvas.height / 2 + 20);
+            }
+        }
+        
+        // UPDATED: リザルト画面の描画ロジックを更新
+        function drawResultScreen() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = "white"; ctx.textAlign = "center";
+            
+            let scoreListY = 40;
+            for (let i = 0; i < resultAnimationStep && i < roundScores.length; i++) {
+                ctx.font = "16px 'Courier New'";
+                ctx.fillText(`Round ${i + 1}: ${roundScores[i]}`, canvas.width / 2, scoreListY + i * 20);
+            }
+            if (resultAnimationStep > roundScores.length) {
+                ctx.font = "24px 'Courier New'";
+                ctx.fillText(`TOTAL SCORE: ${totalScore}`, canvas.width / 2, scoreListY + (roundScores.length * 20) + 10);
+            }
+
+            // ウンチorスネーク？ を表示
+            if (resultAnimationStep > roundScores.length + 1) {
+                ctx.font = "30px 'Courier New'";
+                ctx.fillStyle = "white";
+                ctx.fillText("ウンチorスネーク？", canvas.width / 2, 210);
+            }
+
+            // 称号を表示
+            if (resultAnimationStep > roundScores.length + 2) {
+                let xOffset = 0;
+                let yOffset = 0;
+                if (titleEffectTimer > 0) { // シェイクエフェクト
+                    xOffset = (Math.random() - 0.5) * 8;
+                    yOffset = (Math.random() - 0.5) * 8;
+                }
+                
+                ctx.font = "bold 40px 'Courier New'";
+                const gradient = ctx.createLinearGradient(0, 0, canvas.width, 0);
+                gradient.addColorStop("0", "magenta");
+                gradient.addColorStop("0.5", "yellow");
+                gradient.addColorStop("1.0", "cyan");
+                ctx.fillStyle = gradient;
+                wrapText(ctx, currentTitle, canvas.width / 2 + xOffset, canvas.height / 2 + 40 + yOffset, 380, 42);
+
+                // リスタートボタンを表示
+                ctx.fillStyle = "#4a4a8a";
+                ctx.fillRect(restartButton.x, restartButton.y, restartButton.width, restartButton.height);
+                ctx.fillStyle = "white";
+                ctx.font = "24px 'Courier New'";
+                ctx.textBaseline = "middle";
+                ctx.fillText("Restart", restartButton.x + restartButton.width / 2, restartButton.y + restartButton.height / 2);
+                ctx.textBaseline = "alphabetic";
+            }
+        }
+
+        function wrapText(context, text, x, y, maxWidth, lineHeight) {
+            const words = text.split('');
+            let line = '';
+            const lines = [];
+            for (let n = 0; n < words.length; n++) {
+                const testLine = line + words[n];
+                if (context.measureText(testLine).width > maxWidth && n > 0) {
+                    lines.push(line);
+                    line = words[n];
+                } else {
+                    line = testLine;
+                }
+            }
+            lines.push(line);
+            const totalHeight = lines.length * lineHeight;
+            let startY = y - totalHeight / 2 + lineHeight / 2;
+            for(let i = 0; i < lines.length; i++) {
+                context.fillText(lines[i], x, startY + i * lineHeight);
+            }
+        }
+
+        function getSnakeTitle(score) {
+            if (score === 0) return "さぼんじゃねえよゴミうんち野郎おまえは二度とプレイしてはいけない何故なら下水道におさらばだからだ。ｸｲｯ、ｼﾞｬｰｰｰｰ";
+            if (score <= 2) return "くそ雑魚うんち野郎と賢者の石";
+            if (score <= 4) return "下手うんち野郎と死の秘宝part2";
+            if (score <= 6) return "中途半端うんちヘビ野郎と炎のゴブレット";
+            if (score <= 8) return "近所の将棋が上手いオジサン的な存在のうんちヘビ野郎と謎のプリンス";
+            if (score <= 10) return "子供のころだけ神童と呼ばれたことを飲み会で語るうんちヘビ野郎（アラフィフ）とアズカバンの囚人";
+            if (score <= 12) return "ヘビ戦士に倒された変態うんちヘビおじさん、が使ったトイレットペーパーと不死鳥の騎士団";
+            if (score <= 14) return "歴史に名をギリギリ残さないうんちヘビ侍ブリブリと秘密の部屋";
+            if (score <= 16) return "歴史に一行だけ名を残すうんちヘビ王バシャバシャと死の秘宝part1";
+            if (score <= 18) return "ハリー・ポッターと歴史に２行だけ名を残すうんちヘビ神官ブリドルマゲス";
+            if (score <= 20) return "歴史に名を残すうんちヘビ妖怪ビチャリスティックビーストと賢者の石";
+            if (score <= 49) return "５０点をとったらすごい称号をもらえるはずだったのに実力不足で何も得ることができないうんち雑魚ヘビ野郎ですらない脱糞おじさんよ南無南無(笑)";
+            if (score >= 50) return "全知全能のヘビ神様クレバヤシヤマトのブリリアントダイヤモンドうんち";
+            return "";
+        }
+
+        // --- 入力処理に関する関数 ---
+        function keyUp(event) {
+            if (isResultScreen && resultAnimationStep > roundScores.length + 2 && event.keyCode === 13) {
+                initializeGame();
+                return;
+            }
+            if (isGameOver && !isResultScreen) {
+                resetRound();
+            }
+        }
+        function keyDown(event) {
+            if (isGameOver) return;
+            switch(event.keyCode) {
+                case 38: if (velocityY !== 1) { velocityY = -1; velocityX = 0; } break;
+                case 40: if (velocityY !== -1) { velocityY = 1; velocityX = 0; } break;
+                case 37: if (velocityX !== 1) { velocityX = -1; velocityY = 0; } break;
+                case 39: if (velocityX !== -1) { velocityX = 1; velocityY = 0; } break;
+            }
+        }
+
+        function handleCanvasClick(event) {
+            if (!isResultScreen || resultAnimationStep <= roundScores.length + 2) {
+                return;
+            }
+            const rect = canvas.getBoundingClientRect();
+            const mouseX = event.clientX - rect.left;
+            const mouseY = event.clientY - rect.top;
+
+            if (mouseX >= restartButton.x && mouseX <= restartButton.x + restartButton.width &&
+                mouseY >= restartButton.y && mouseY <= restartButton.y + restartButton.height) {
+                initializeGame();
+            }
+        }
+
+        // --- Gemini API 呼び出し関数 (変更なし) ---
+        async function callGemini(prompt, button, loadingText) {
+            button.disabled = true;
+            const originalText = button.innerHTML;
+            button.innerText = loadingText;
+            storyDisplay.innerText = '';
+
+            let chatHistory = [{ role: "user", parts: [{ text: prompt }] }];
+            const payload = { contents: chatHistory };
+            const apiKey = "";
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+            try {
+                let response;
+                let attempts = 0;
+                let delay = 1000;
+                while (attempts < 5) {
+                    response = await fetch(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    if (response.ok) break;
+                    await new Promise(res => setTimeout(res, delay));
+                    delay *= 2;
+                    attempts++;
+                }
+
+                if (!response.ok) {
+                    throw new Error(`API request failed with status ${response.status}`);
+                }
+
+                const result = await response.json();
+                if (result.candidates && result.candidates.length > 0 &&
+                    result.candidates[0].content && result.candidates[0].content.parts &&
+                    result.candidates[0].content.parts.length > 0) {
+                    return result.candidates[0].content.parts[0].text;
+                } else {
+                    console.error("Unexpected API response structure:", result);
+                    return "エラー: AIからの応答がありませんでした。";
+                }
+            } catch (error) {
+                console.error("Gemini API call failed:", error);
+                return "エラー: AIの呼び出しに失敗しました。";
+            } finally {
+                button.disabled = false;
+                button.innerHTML = originalText;
+            }
+        }
+
+        async function handleAiStoryClick() {
+            const prompt = `スネークゲームの結果、スコアが${totalScore}点で、称号が「${currentTitle}」のヘビが誕生しました。このヘビの、短くて壮大で面白い物語を150文字程度で生成してください。`;
+            const story = await callGemini(prompt, aiStoryButton, "執筆中...");
+            storyDisplay.innerText = story;
+        }
+
+
+        // --- 追加機能の関数 (変更なし) ---
+        function moveSafeZone() {
+            safeZoneMoveCounter++;
+            if (safeZoneMoveCounter > 200) {
+                const dir = Math.floor(Math.random() * 4);
+                if (dir === 0 && safeZone.y > 0) safeZone.y--;
+                if (dir === 1 && safeZone.y + safeZone.height < tileCount) safeZone.y++;
+                if (dir === 2 && safeZone.x > 0) safeZone.x--;
+                if (dir === 3 && safeZone.x + safeZone.width < tileCount) safeZone.x++;
+                safeZoneMoveCounter = 0;
+            }
+        }
+        function createSparkleEffect(x, y) {
+            for (let i = 0; i < 40; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const speed = Math.random() * 4 + 1;
+                particles.push({ x: x * gridSize + gridSize / 2, y: y * gridSize + gridSize / 2, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, life: 60, color: `hsl(${Math.random() * 60}, 100%, 50%)` });
+            }
+        }
+        function updateParticles() {
+            for (let i = particles.length - 1; i >= 0; i--) {
+                let p = particles[i];
+                p.x += p.vx; p.y += p.vy; p.life--;
+                if (p.life <= 0) particles.splice(i, 1);
+            }
+        }
+        function drawParticles() {
+            for (let p of particles) {
+                ctx.globalAlpha = p.life / 60;
+                ctx.fillStyle = p.color;
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.globalAlpha = 1.0;
+        }
+    </script>
+</body>
+</html>
